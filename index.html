@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#060a10">
+<meta name="description" content="Marg: camera-based obstacle guidance with graded haptic alerts, built for Indian streets and indoors.">
+<title>Marg</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <header class="appbar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="25" r="3" fill="currentColor"/><path d="M8.5 19a10.6 10.6 0 0 1 15 0M4 14.2a17 17 0 0 1 24 0M12.3 23.4" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+      <div><h1>Marg</h1><p>Path guidance</p></div>
+    </div>
+    <span id="chip" class="chip" role="status">idle</span>
+  </header>
+
+  <main>
+    <!-- ============ GUIDE ============ -->
+    <section id="tab-guide" class="pane active" aria-label="Guide">
+      <div class="viewport" id="viewport">
+        <video id="video" playsinline muted autoplay></video>
+        <canvas id="ov" class="ov" aria-hidden="true"></canvas>
+        <div class="hud">
+          <span id="state" class="pill clear">CLEAR</span>
+          <div class="meter" aria-hidden="true"><i id="riskfill"></i></div>
+        </div>
+        <div class="ph" id="ph">
+          <svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true"><path d="M6 15a4 4 0 0 1 4-4h5l2.5-4h13L33 11h5a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4z" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="24" cy="25" r="7" fill="none" stroke="currentColor" stroke-width="2.4"/></svg>
+          <p>Camera is off</p>
+        </div>
+      </div>
+
+      <div class="near" id="nearest">
+        <div class="near-main"><span id="nearTitle">Ready</span></div>
+        <div class="near-meta" id="nearMeta">Tap Start guiding</div>
+      </div>
+      <div id="announce" class="sr" role="status" aria-live="assertive"></div>
+
+      <div class="rchips" id="rchips"></div>
+
+      <button id="btnStart" class="cta">Start guiding</button>
+      <div class="row2">
+        <button id="btnFlip" class="ghost" disabled>Flip camera</button>
+        <label class="ghost btn">Test with video<input type="file" id="fileVideo" accept="video/*"></label>
+      </div>
+      <p class="msg" id="status">Models load the first time you start. This needs internet once.</p>
+
+      <details class="more">
+        <summary>Details</summary>
+        <div class="scroll"><table class="tbl" id="dets"><thead><tr><th>Object</th><th>Dist</th><th>TTC</th><th>Risk</th><th>Sure?</th></tr></thead><tbody></tbody></table></div>
+        <p class="hint">A = looming (box growth), B = known-height distance, C = ground-plane distance. Weights shift with camera reliability.</p>
+        <div class="kv" id="rel"></div>
+        <p class="hint" id="pipe">Pipeline timing appears here.</p>
+      </details>
+    </section>
+
+    <!-- ============ MODELS ============ -->
+    <section id="tab-models" class="pane" aria-label="Models">
+      <div class="card">
+        <h2>Active detectors</h2>
+        <div class="row2" style="margin-bottom:10px"><button id="pFast" class="ghost">Preset: Fast</button><button id="pClear" class="ghost">Clear all</button></div>
+        <div id="members" class="stack"></div>
+        <p class="hint">Detectors take turns on the camera. Their boxes are merged and objects several of them agree on score higher. An India specialist's vehicle labels win over generic ones, so a three-wheeler becomes "auto-rickshaw".</p>
+      </div>
+
+      <div class="card">
+        <h2>Installed on this app</h2>
+        <div id="installed" class="stack"><p class="hint">Checking…</p></div>
+      </div>
+
+      <div class="card">
+        <h2>India and indoor scene scanner</h2>
+        <p class="hint" style="margin-top:0">Open-vocabulary detector (OWL-ViT). It looks for whatever words you give it, such as pushcart, cow or steel almirah, with no training. It is slow and runs in the background every few seconds. Large download on first use.</p>
+        <div class="row2"><button id="btnOwlStreet" class="ghost">Indian street words</button><button id="btnOwlIndoor" class="ghost">Indian indoor words</button></div>
+        <label class="f"><span>Words to look for, one per line</span><textarea id="owlVocab"></textarea></label>
+        <button id="btnOwlAdd" class="cta small">Add scene scanner</button>
+      </div>
+
+      <div class="card">
+        <h2>More detectors</h2>
+        <label class="f"><span>Choose</span><select id="model"></select></label>
+        <p class="hint" id="modelNote"></p>
+        <div id="customBox" class="hide stack">
+          <label class="f"><span>Display name</span><input type="text" id="onnxLabel" placeholder="My Pune street model"></label>
+          <label class="ghost btn wide">Choose .onnx file<input type="file" id="onnxFile" accept=".onnx"></label>
+          <label class="f"><span>or model URL (needs CORS)</span><input type="text" id="onnxUrl" placeholder="https://…/model.onnx"></label>
+          <label class="f"><span>Input size (must match the export)</span>
+            <select id="onnxSize"><option>640</option><option>512</option><option>480</option><option>416</option><option>320</option></select></label>
+          <label class="f"><span>Class names in model order, one per line (empty = COCO 80)</span><textarea id="onnxNames"></textarea></label>
+          <label class="tog"><input type="checkbox" id="onnxSpec"><span>India specialist (its vehicle labels override generic ones)</span></label>
+        </div>
+        <button id="btnAdd" class="cta small">Add detector</button>
+      </div>
+
+      <div class="card">
+        <h2>Measure</h2>
+        <div class="row2"><button id="btnBench" class="ghost" disabled>Benchmark (30 frames)</button><button id="btnCsv" class="ghost">Download session log</button></div>
+        <div class="scroll" style="margin-top:10px"><table class="tbl" id="bench"><thead><tr><th>Model</th><th>Avg ms</th><th>p95</th><th>FPS</th><th>Objs</th></tr></thead><tbody></tbody></table></div>
+        <p class="hint">Use the same test video for every model for a fair comparison. Times are for this phone.</p>
+      </div>
+    </section>
+
+    <!-- ============ SETTINGS ============ -->
+    <section id="tab-settings" class="pane" aria-label="Settings">
+      <div class="card">
+        <h2>Alerts</h2>
+        <label class="tog"><input type="checkbox" id="vib" checked><span>Vibration</span></label>
+        <label class="tog"><input type="checkbox" id="beep"><span>Audio beeps</span></label>
+        <label class="tog"><input type="checkbox" id="speak"><span>Spoken alerts (object, direction, distance)</span></label>
+        <div class="row3"><button id="btnTestVib" class="ghost">Test vibration</button><button id="btnTestBeep" class="ghost">Test beep</button><button id="btnTestVoice" class="ghost">Test voice</button></div>
+        <p class="hint">Vibration gets faster and stronger as risk rises. A slow double pulse means the camera view is too poor to trust. Vibration works on Android Chrome only.</p>
+      </div>
+
+      <div class="card">
+        <h2>Camera position</h2>
+        <div class="row3"><button id="pChest" class="ghost">Chest</button><button id="pWrist" class="ghost">Wrist</button><button id="pHand" class="ghost">Held</button></div>
+        <div class="two">
+          <label class="f"><span>Height from ground (m)</span><input type="number" id="camH" min="0.5" max="2.2" step="0.05" value="1.3"></label>
+          <label class="f"><span>Tilt up <b id="vTilt">0°</b></span><input type="range" id="tilt" min="-25" max="25" step="1" value="0"></label>
+        </div>
+        <label class="f"><span>Camera field of view <b id="vFov">66°</b></span><input type="range" id="fov" min="50" max="95" step="1" value="66"></label>
+        <p class="hint">Distances are estimates from one camera. Measure the real camera height for better numbers.</p>
+      </div>
+
+      <div class="card">
+        <h2>Detection</h2>
+        <label class="f"><span>Confidence <b id="vConf">0.35</b></span><input type="range" id="conf" min="0.15" max="0.9" step="0.05" value="0.35"></label>
+        <label class="f"><span>Distance and timing method</span>
+          <select id="estimator">
+            <option value="ekf">Kalman filter (recommended)</option>
+            <option value="fusion">Cue fusion</option>
+            <option value="ekf-cons">Kalman, cautious (more false alarms)</option>
+          </select></label>
+        <p class="hint" id="estNote"></p>
+        <label class="tog"><input type="checkbox" id="obst" checked><span>Ignore small clutter (cups, food, phones)</span></label>
+        <label class="tog"><input type="checkbox" id="lowlight" checked><span>Brighten dark frames for the detectors</span></label>
+      </div>
+      <div class="card">
+        <h2>Test run recorder</h2>
+        <p class="body" style="font-size:14px;color:var(--muted)">Measures how accurate Marg really is. Put floor tape at known distances from an obstacle, walk toward it, and tap Mark as you pass each tape. The recording can be checked on a laptop with tools/replay_eval.js. See EVALUATION.md.</p>
+        <label class="f"><span>What are you walking toward?</span><input type="text" id="recLabel" placeholder="person, pole, door, auto-rickshaw, none"></label>
+        <label class="f"><span>Tape distances in metres, in the order you reach them</span><input type="text" id="recMarks" value="6,5,4,3,2,1"></label>
+        <div class="row2" style="margin-top:12px"><button id="btnRec" class="ghost">Start recording</button><button id="btnMark" class="ghost" disabled>Mark</button></div>
+        <p class="hint" id="recInfo">Not recording. Start the camera first.</p>
+      </div>
+    </section>
+
+    <!-- ============ ABOUT ============ -->
+    <section id="tab-about" class="pane" aria-label="About">
+      <div class="card">
+        <h2>Please read</h2>
+        <p class="body">Marg is an assistive aid, not a replacement for a cane, a guide dog or your own judgement. It can miss obstacles and it can raise false alarms. Do not rely on it in traffic, near stairs or near drops.</p>
+      </div>
+      <div class="card">
+        <h2>How it works</h2>
+        <ol class="steps">
+          <li>The camera sees the path ahead.</li>
+          <li>Several detectors find people, vehicles, animals and objects. India-trained models cover auto-rickshaws, two-wheelers and more.</li>
+          <li>Each object is tracked. Its distance and time to collision are estimated three different ways.</li>
+          <li>The estimates are blended, trusting each one less when the camera is dark, blurred, shaky or covered.</li>
+          <li>The risk is turned into graded vibration, so your hearing stays free.</li>
+        </ol>
+      </div>
+      <div class="card">
+        <h2>Privacy</h2>
+        <p class="body">Camera frames are processed on your phone and never uploaded. The app downloads model files from public servers the first time you use a model.</p>
+      </div>
+      <div class="card">
+        <h2>App</h2>
+        <button id="btnInstall" class="ghost wide hide">Install on this phone</button>
+        <p class="hint" id="ver">Marg 1.0</p>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar" aria-label="Sections">
+    <button class="tab active" data-tab="guide" aria-current="page"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M3 12c2.4-4.3 5.6-6.5 9-6.5s6.6 2.2 9 6.5c-2.4 4.3-5.6 6.5-9 6.5S5.4 16.3 3 12z"/></svg><span>Guide</span></button>
+    <button class="tab" data-tab="models"><svg viewBox="0 0 24 24"><path d="M12 3 3 7.5l9 4.5 9-4.5zM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg><span>Models</span></button>
+    <button class="tab" data-tab="settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>Settings</span></button>
+    <button class="tab" data-tab="about"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span>About</span></button>
+  </nav>
+</div>
+
+<div id="welcome" class="welcome hide" role="dialog" aria-modal="true" aria-labelledby="wTitle">
+  <div class="wcard">
+    <svg class="wlogo" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="25" r="3" fill="currentColor"/><path d="M8.5 19a10.6 10.6 0 0 1 15 0M4 14.2a17 17 0 0 1 24 0" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+    <h2 id="wTitle">Welcome to Marg</h2>
+    <p>Marg watches the path ahead through your phone camera and warns you of obstacles with vibration that grows stronger as danger gets closer.</p>
+    <ul>
+      <li>Wear or hold the phone so the camera faces forward.</li>
+      <li>Allow camera access when asked.</li>
+      <li>Marg is an aid, not a replacement for your cane or guide.</li>
+    </ul>
+    <button id="btnWelcome" class="cta">Get started</button>
+  </div>
+</div>
+
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
