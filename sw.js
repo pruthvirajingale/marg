@@ -1,5 +1,5 @@
 /* Marg service worker: caches the app and downloaded model files so it works offline after first use. */
-const VER = 'marg-v2';
+const VER = 'marg-v3';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'core.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 const CDN = /(^|\.)(jsdelivr\.net|googleapis\.com|gstatic\.com)$/;
 

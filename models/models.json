@@ -41,12 +41,12 @@
       "autoload": true,
       "group": "India street: road hazards",
       "tier": "slow",
-      "note": "Pothole, manhole, garbage. Cracks are ignored. Reported mAP50 0.63 (n) or 0.77 (m) on its own validation set.",
+      "note": "Potholes and manholes only. Garbage and cracks are switched off (they fired on ordinary scenes). Needs 60% confidence.",
       "keep": [
         "pothole",
-        "manhole",
-        "garbage"
-      ]
+        "manhole"
+      ],
+      "minScore": 0.6
     },
     {
       "id": "oiv7-yolov8n",
@@ -725,7 +725,8 @@
       "autoload": true,
       "group": "Indoor and street: 600 classes",
       "note": "Doors, stairs, cattle, dogs, furniture, bins. Generic model, not trained on Indian scenes. Stairs are detected but up/down is not known.",
-      "tier": "slow"
+      "tier": "slow",
+      "minScore": 0.5
     },
     {
       "id": "india-street-yolo11n",
@@ -753,7 +754,8 @@
         "car",
         "motorcycle",
         "autorickshaw"
-      ]
+      ],
+      "minScore": 0.4
     },
     {
       "id": "obstacles-yolo11n",
@@ -799,7 +801,8 @@
       "autoload": true,
       "group": "Indoor and street obstacles",
       "tier": "fast",
-      "note": "Trained on open obstacle datasets, mostly not Indian. Classes that scored below 0.5 mAP50 are switched off."
+      "note": "Trained on open obstacle datasets, mostly not Indian. Classes that scored below 0.5 mAP50 are switched off.",
+      "minScore": 0.5
     }
   ]
 }

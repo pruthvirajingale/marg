@@ -218,14 +218,14 @@ function renderMembers(){
 function updateMemberLine(m){ const e = $('ms-' + m.key); if (e){ e.textContent = memberLine(m); e.className = 'status-pill ' + m.state; } }
 function newMember(name, o = {}){
   return {key:A.nextKey++, name, weight:o.weight || 1, specialist:!!o.specialist, enabled:true, runner:o.runner || null, lastDets:[], lastT:0, lastRunStart:0, lat:0, n:0,
-    state:o.runner ? 'ready' : 'loading', msg:'', err:'', labels:o.labels || null, tier:o.tier || 'fast', cadence:o.cadence || 3500, scale:o.scale || 1, keep:o.keep || null, group:o.group || '', ref:o.ref || null};
+    state:o.runner ? 'ready' : 'loading', msg:'', err:'', labels:o.labels || null, tier:o.tier || 'fast', cadence:o.cadence || 3500, scale:o.scale || 1, keep:o.keep || null, min:o.min || 0, group:o.group || '', ref:o.ref || null};
 }
 async function addMember(modelOrId, extra = {}){
   const m = typeof modelOrId === 'string' ? MODELS.find(x => x.id === modelOrId) : modelOrId;
   if (m.kind === 'onnx-custom' && !(extra.file || extra.url)){ status('Choose an .onnx file or enter a URL first.'); return null; }
   const names = extra.names && extra.names.length ? extra.names : null;
   const tier = extra.tier || m.tier || 'fast';
-  const mem = newMember(extra.label || m.name, {specialist:extra.specialist, tier, scale:m.kind === 'owl' ? 2.5 : 1, group:extra.group, ref:extra.ref,
+  const mem = newMember(extra.label || m.name, {specialist:extra.specialist, tier, scale:m.kind === 'owl' ? 2.5 : 1, group:extra.group, ref:extra.ref, min:extra.minScore || 0,
     keep:extra.keep && extra.keep.length ? new Set(extra.keep.map(norm)) : null});
   A.members.push(mem); renderMembers(); chip('loading…');
   try {
@@ -258,7 +258,7 @@ async function addInstalled(e){
   let names = e.names || null;
   if (!names && e.names_file){ try { names = (await (await fetch('models/' + e.names_file)).text()).split('\n').map(x => x.trim()).filter(Boolean); } catch (err) {} }
   const url = new URL('models/' + e.file, location.href).href;
-  return addMember({id:'inst:' + e.id, kind:'onnx', url, size:e.size || 640, name:e.name}, {names, label:e.name, specialist:!!e.specialist, keep:e.keep, group:e.group, tier:e.tier || 'fast', ref:{t:'i', id:e.id}});
+  return addMember({id:'inst:' + e.id, kind:'onnx', url, size:e.size || 640, name:e.name}, {names, label:e.name, specialist:!!e.specialist, keep:e.keep, minScore:e.minScore, group:e.group, tier:e.tier || 'fast', ref:{t:'i', id:e.id}});
 }
 async function loadInstalled(){
   try { const r = await fetch('models/models.json', {cache:'no-cache'}); if (r.ok){ const j = await r.json(); A.installed = Array.isArray(j.models) ? j.models : []; } } catch (e) { A.installed = []; }
@@ -358,7 +358,7 @@ function tick(){
         A.busy = true; m.lastRunStart = now; const src = frameSource();
         m.runner.detect(src).then(d => {
           const t1 = performance.now();
-          m.lastDets = d.map(x => ({x:x.x, y:x.y, w:x.w, h:x.h, score:Math.min(0.99, x.score * m.scale), raw:x.label, label:norm(x.label)})).filter(x => !m.keep || m.keep.has(x.label));
+          m.lastDets = d.map(x => ({x:x.x, y:x.y, w:x.w, h:x.h, score:Math.min(0.99, x.score * m.scale), raw:x.label, label:norm(x.label)})).filter(x => (!m.keep || m.keep.has(x.label)) && x.score >= m.min);
           m.lastT = t1; m.lat = m.lat ? lerp(m.lat, t1 - now, 0.3) : t1 - now; m.n = m.lastDets.filter(x => x.score >= S.minScore).length; updateMemberLine(m);
           onDetections(fuseMembers(t1), t1, t1 - now);
         }).catch(e => { console.error(e); status('Detection error (' + m.name + '): ' + (e.message || e)); })
