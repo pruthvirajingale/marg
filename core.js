@@ -12,7 +12,7 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const HEIGHT = {person:1.65,rider:1.7,bicycle:1.0,motorcycle:1.2,car:1.5,bus:3.0,truck:3.0,train:3.5,"fire hydrant":0.7,"stop sign":2.0,bench:0.9,cat:0.3,dog:0.55,horse:1.6,sheep:0.9,cow:1.4,elephant:2.8,bear:1.2,umbrella:0.9,suitcase:0.6,chair:0.9,couch:0.85,"potted plant":0.6,bed:0.6,"dining table":0.75,refrigerator:1.7,tv:0.6,skateboard:0.15,
   autorickshaw:1.7,pushcart:1.2,animal:0.8,tractor:2.2,pole:5.0,door:2.0,barrier:1.0,'two-wheeler':1.3,van:2.0,
   stall:1.8,almirah:1.8,desk:0.75,'water cooler':1.0,dustbin:0.6,'gas cylinder':0.5,'shoe rack':0.6,bucket:0.3,'traffic cone':0.7,bollard:0.8,goat:0.7,camel:2.0,pig:0.7,wheelchair:1.0,pillar:3.0,stool:0.5,
-  pothole:0,'speed-bump':0,stairs:0,'stairs down':0,manhole:0,'open manhole':0,couch:0.85,'water drum':0.9,'pedestal fan':1.2,garbage:0,'electrical box':1.2,'fire extinguisher':0.5,table:0.75,'road damage':0,crack:0};
+  pothole:0,'speed-bump':0,stairs:0,'stairs down':0,manhole:0,'open manhole':0,couch:0.85,'water drum':0.9,'pedestal fan':1.2,garbage:0,'electrical box':1.2,'fire extinguisher':0.5,table:0.75,'road damage':0,crack:0,shelf:1.5,toilet:0.4,sink:0.85,'washing machine':0.9,bag:0.4,box:0.4,mirror:1.5};
 const LABEL_MAP = {
   'three-wheeler':'autorickshaw','three wheeler':'autorickshaw','threewheeler':'autorickshaw','3-wheeler':'autorickshaw','auto':'autorickshaw','auto-rickshaw':'autorickshaw','auto rickshaw':'autorickshaw','rickshaw':'autorickshaw','e-rickshaw':'autorickshaw','tuk-tuk':'autorickshaw',
   'two-wheeler':'two-wheeler','two wheeler':'two-wheeler','2-wheeler':'two-wheeler','motorcycle':'two-wheeler','motorbike':'two-wheeler','scooter':'two-wheeler','parked scooter':'two-wheeler','moped':'two-wheeler',
@@ -268,13 +268,43 @@ class AlertState {
   }
 }
 
+
+/* ================= camera height self-calibration =================
+   A hand- or wrist-held camera is not at the assumed 1.3 m. The ground-plane distance Z = camH f / (bottom - horizon) is wrong by the
+   same factor. A standing adult is a known size, so for a whole, unclipped person box: Z = f H / h  and  Z = camH f / dy  give
+   camH = H dy / h. Taking the median over many people and many moments gives the real height. Only trusted when enough
+   samples agree; otherwise the setting is used unchanged. */
+class CamCal {
+  constructor(){ this.s = []; this.lastT = new Map(); this.value = null; this.n = 0; }
+  add(tr, cx, t){
+    if (tr.label !== 'person') return;
+    const p = tr.hist[tr.hist.length - 1]; if (!p || tr.score < 0.5 || tr.hits < 3) return;
+    if (p.y + p.h >= cx.vh - 4 || p.y <= 3 || p.x <= 3 || p.x + p.w >= cx.vw - 4) return;       // clipped boxes give wrong heights
+    if (p.h < 0.15 * cx.vh || p.h > 0.9 * cx.vh) return;                                          // too small to measure, or too close to be whole
+    const dy = p.y + p.h - cx.horizonY; if (dy < 20) return;
+    const asp = p.h / Math.max(1, p.w); if (asp < 1.4 || asp > 4.5) return;                       // a standing person is clearly taller than wide
+    if (t - (this.lastT.get(tr.id) || -1e9) < 400) return; this.lastT.set(tr.id, t);               // at most one sample per person per 0.4 s
+    this.s.push(HEIGHT.person * dy / p.h); if (this.s.length > 80) this.s.shift();
+    if (this.lastT.size > 200) this.lastT.clear();
+  }
+  estimate(prior){
+    const n = this.s.length; this.n = n; if (n < 8){ this.value = null; return prior; }
+    const m = median(this.s), mad = median(this.s.map(v => Math.abs(v - m)));
+    if (mad / m > 0.14){ this.value = null; return prior; }                                       // samples disagree: do not trust
+    const lo = prior * 0.55, hi = prior * 1.45, v = clamp(m, lo, hi), w = Math.min(1, n / 20);      // blend in gradually
+    this.value = prior * (1 - w) + v * w; return this.value;
+  }
+}
+
 /* ================= the whole pipeline: detections in, risk and alert level out ================= */
 class Pipeline {
-  constructor(opt = {}){ this.tracker = new Tracker(); this.alert = new AlertState(); this.estimator = opt.estimator || 'fusion'; this.minScore = opt.minScore ?? 0.35; this.top = null; }
+  constructor(opt = {}){ this.tracker = new Tracker(); this.alert = new AlertState(); this.estimator = opt.estimator || 'fusion'; this.minScore = opt.minScore ?? 0.35; this.top = null; this.selfCal = opt.selfCal !== false; this.cal = new CamCal(); }
   step(dets, t, cx){
     const vw = cx.vw, vh = cx.vh;
     const keep = dets.filter(d => d.score >= this.minScore && d.w * d.h > 0.004 * vw * vh);
     const tracks = this.tracker.update(keep, t);
+    if (this.selfCal){ for (const tr of tracks) this.cal.add(tr, cx, t); const h = this.cal.estimate(cx.camH); if (h !== cx.camH) cx = Object.assign({}, cx, {camH:h}); }
+    this.camH = cx.camH;
     const est = (ESTIMATORS[this.estimator] || ESTIMATORS.fusion).run;
     const res = tracks.filter(tr => tr.hist.length >= 2 || t - tr.born < 1).map(tr => est(tr, cx));
     res.sort((a, b) => b.risk - a.risk);
@@ -286,6 +316,6 @@ class Pipeline {
   }
 }
 
-return {clamp, lerp, HEIGHT, LABEL_MAP, norm, GROUND_HAZARD, VEH_GROUP, NOT_GROUNDED, VEHICLES, iou, linfit, median, Tracker, makeCx, BASE_W, cueSet,
+return {CamCal, clamp, lerp, HEIGHT, LABEL_MAP, norm, GROUND_HAZARD, VEH_GROUP, NOT_GROUNDED, VEHICLES, iou, linfit, median, Tracker, makeCx, BASE_W, cueSet,
   riskOf, confLabel, estimateFusion, estimateEKF, EKFP, ESTIMATORS, LEVELS, UP, DOWN, AlertState, Pipeline};
 });

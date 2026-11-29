@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Marg Family</title>
+<meta name="theme-color" content="#060a10">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--bg:#060a10;--surface:#0c141f;--surface2:#121d2b;--line:#1e2c3f;--line2:#2a3d55;--text:#e8f3ff;--muted:#8aa1ba;--accent:#22d3ee;--ink:#04202a;--warn:#fbbf24;--bad:#f87171;--ok:#4ade80}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:720px;margin:0 auto;padding:max(12px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) 40px max(16px,env(safe-area-inset-left));display:flex;flex-direction:column;gap:12px}
+h1{font-size:20px;margin:6px 0 0}
+h2{font-size:12px;margin:0 0 10px;color:var(--muted);text-transform:uppercase;letter-spacing:.1em}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.chip{font-size:13px;font-weight:600;padding:5px 11px;border:1px solid var(--line2);border-radius:99px;color:var(--muted);white-space:nowrap}
+.chip.ok{color:var(--ok);border-color:#166534}.chip.warn{color:var(--warn);border-color:#7a5c0a}.chip.bad{color:var(--bad);border-color:#7f1d1d}
+#map{height:min(55vh,420px);border-radius:14px;border:1px solid var(--line);background:#0a121c;display:grid;place-content:center;color:var(--muted);text-align:center;padding:12px}
+button{font-weight:600;font-size:15px;font-family:inherit;color:var(--text);min-height:46px;border-radius:12px;border:1px solid var(--line2);background:var(--surface2);padding:8px 14px;cursor:pointer}
+button.cta{background:var(--accent);color:var(--ink);border-color:var(--accent)}
+button.danger{background:var(--bad);border-color:var(--bad);color:#2a0606}
+input[type=text]{width:100%;min-height:46px;border-radius:12px;border:1px solid var(--line2);background:var(--surface2);color:var(--text);font:inherit;padding:8px 12px}
+.sos{background:#3a0d12;border:2px solid var(--bad);animation:pulse 1s infinite}
+@keyframes pulse{50%{background:#5a1018}}
+.big{font-size:26px;font-weight:700;line-height:1.15}
+.muted{color:var(--muted);font-size:13px}
+.res{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.res button{text-align:left;font-weight:500}
+[hidden]{display:none!important}
+a{color:var(--accent)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Marg Family</h1>
+  <div id="setup" class="card" hidden>
+    <h2>Link needed</h2>
+    <p>Open the link the person sent you from the Marg app (Settings, Family and navigation). It looks like <code>…/family.html#c=…</code>.</p>
+  </div>
+
+  <div id="sos" class="card sos" hidden>
+    <div class="big">SOS from the Marg user</div>
+    <div id="sosInfo" class="muted"></div>
+    <div class="row" style="margin-top:10px"><a id="sosMap" target="_blank" rel="noopener"><button class="cta" type="button">Open in Google Maps</button></a><button id="btnAck" class="danger" type="button">I have seen it</button></div>
+  </div>
+
+  <div id="main" hidden>
+    <div class="card">
+      <div class="row" id="chips"></div>
+      <div class="big" id="where" style="margin-top:10px">Waiting for location…</div>
+      <div class="muted" id="sub"></div>
+      <div class="row" style="margin-top:10px"><a id="gmaps" target="_blank" rel="noopener" hidden><button type="button">Open in Google Maps</button></a><button id="btnFollow" type="button">Following: on</button></div>
+    </div>
+
+    <div id="map">Loading map…</div>
+
+    <div class="card">
+      <h2>Send a destination</h2>
+      <div class="row" style="flex-wrap:nowrap"><input id="q" type="text" placeholder="Search a place, or tap the map" autocomplete="off"><button id="btnFind" class="cta" type="button">Find</button></div>
+      <div id="res" class="res"></div>
+      <div class="row" style="margin-top:10px"><button id="btnPoint" type="button" hidden>Send the point I tapped</button><button id="btnCancelDest" type="button">Cancel navigation</button></div>
+      <div class="muted" id="destInfo" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card">
+      <h2>Say something to them</h2>
+      <div class="row" style="flex-wrap:nowrap"><input id="say" type="text" maxlength="140" placeholder="Short message, spoken aloud on their phone"><button id="btnSay" type="button">Send</button></div>
+      <div class="muted" id="sayInfo" style="margin-top:6px"></div>
+    </div>
+
+    <div class="card">
+      <h2>Alerts on this phone</h2>
+      <div class="row"><button id="btnNotify" type="button">Allow notifications</button><span class="muted" id="notifyInfo">Keep this page open to hear the SOS alarm.</span></div>
+    </div>
+    <p class="muted">Location comes from the person's phone while the Marg app is open. If it says the location is old, the phone may be off, offline, or the app was closed. Do not rely on this alone in an emergency: call them.</p>
+  </div>
+</div>
+
+<script src="share.js"></script>
+<script src="nav.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const link = Share.parseHash(location.hash);
+  if (!link.code || !link.db) { $('setup').hidden = false; return; }
+  $('main').hidden = false;
+  const cloud = new Share.Cloud(link.db, link.code);
+  const st = { loc: null, trail: [], dest: null, follow: true, picked: null, ackT: 0, sosT: 0, alarm: null, map: null, mk: null, circ: null, line: null, dm: null, pm: null, lastOk: 0 };
+  try { st.ackT = +localStorage.getItem('marg.ack.' + link.code) || 0; } catch (e) {}
+
+  function chip(text, cls) { const s = document.createElement('span'); s.className = 'chip ' + (cls || ''); s.textContent = text; return s; }
+  /* map (optional: the page still works with text only if the map library cannot load) */
+  function initMap() {
+    if (typeof L === 'undefined') { $('map').textContent = 'Map could not load. Location is shown above and "Open in Google Maps" still works.'; return; }
+    $('map').textContent = ''; $('map').style.display = 'block'; $('map').style.padding = '0';
+    st.map = L.map('map', { zoomControl: true }).setView([20.59, 78.96], 5);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(st.map);
+    st.map.on('click', e => { st.picked = { lat: e.latlng.lat, lng: e.latlng.lng, name: 'Point on map' }; if (st.pm) st.pm.setLatLng(e.latlng); else st.pm = L.circleMarker(e.latlng, { radius: 8, color: '#fbbf24' }).addTo(st.map); $('btnPoint').hidden = false; });
+    st.map.on('dragstart', () => { st.follow = false; $('btnFollow').textContent = 'Following: off'; });
+  }
+  $('btnFollow').onclick = () => { st.follow = !st.follow; $('btnFollow').textContent = 'Following: ' + (st.follow ? 'on' : 'off'); if (st.follow && st.loc && st.map) st.map.setView([st.loc.lat, st.loc.lng]); };
+
+  function render() {
+    const l = st.loc, now = Date.now(), chips = $('chips'); chips.textContent = '';
+    if (!l) { $('where').textContent = 'No location yet'; $('sub').textContent = 'Waiting for the Marg app to start sharing.'; return; }
+    const age = now - l.t, fresh = age < 45000;
+    chips.append(chip(fresh ? 'Live' : 'Last seen ' + Share.age(age) + ' ago', fresh ? 'ok' : age < 300000 ? 'warn' : 'bad'));
+    if (l.bat != null) chips.append(chip('Battery ' + Math.round(l.bat * 100) + '%' + (l.chg ? ' (charging)' : ''), l.bat < 0.15 && !l.chg ? 'bad' : l.bat < 0.3 && !l.chg ? 'warn' : ''));
+    if (l.spd != null && l.spd > 0.5) chips.append(chip((l.spd * 3.6).toFixed(1) + ' km/h'));
+    chips.append(chip(l.guiding ? 'Guiding is on' : 'Guiding is off', l.guiding ? 'ok' : ''));
+    if (l.msg && l.guiding && fresh) chips.append(chip(String(l.msg).slice(0, 40), l.level === 'stop' ? 'bad' : l.level === 'caution' ? 'warn' : ''));
+    $('where').textContent = l.lat.toFixed(5) + ', ' + l.lng.toFixed(5);
+    $('sub').textContent = (l.acc ? 'Accuracy about ' + Math.round(l.acc) + ' m. ' : '') + (fresh ? 'Updated just now.' : 'The location is old. The phone may be off, offline, or the app closed.');
+    $('gmaps').hidden = false; $('gmaps').href = 'https://www.google.com/maps/search/?api=1&query=' + l.lat + ',' + l.lng;
+    if (l.nav && l.nav.active) $('destInfo').textContent = 'Navigating to ' + (l.nav.name || 'destination') + (l.nav.remaining != null ? ', about ' + Nav.roundDist(l.nav.remaining) + ' to go' : '') + '.';
+    else $('destInfo').textContent = st.dest ? 'Destination sent: ' + (st.dest.name || '') + ' (waiting for the phone to pick it up).' : 'No destination set.';
+    if (st.map) {
+      const ll = [l.lat, l.lng];
+      if (!st.mk) { st.mk = L.circleMarker(ll, { radius: 9, color: '#22d3ee', fillColor: '#22d3ee', fillOpacity: .9 }).addTo(st.map); st.circ = L.circle(ll, { radius: l.acc || 10, color: '#22d3ee', weight: 1, fillOpacity: .08 }).addTo(st.map); st.line = L.polyline([], { color: '#3b82f6', weight: 3 }).addTo(st.map); st.map.setView(ll, 17); }
+      st.mk.setLatLng(ll); st.circ.setLatLng(ll); st.circ.setRadius(l.acc || 10); st.line.setLatLngs(st.trail.map(p => [p.lat, p.lng]));
+      if (st.follow) st.map.panTo(ll);
+    }
+  }
+  function beep() { try { const c = st.ac || (st.ac = new (window.AudioContext || window.webkitAudioContext)()), o = c.createOscillator(), g = c.createGain(); o.frequency.value = 880; g.gain.value = .25; o.connect(g); g.connect(c.destination); o.start(); o.stop(c.currentTime + .25); } catch (e) {} }
+  function sosUI(sos) {
+    const active = sos && sos.t > st.ackT; $('sos').hidden = !active;
+    if (active) {
+      $('sosInfo').textContent = 'Sent ' + Share.age(Date.now() - sos.t) + ' ago' + (sos.lat != null ? ' near ' + (+sos.lat).toFixed(5) + ', ' + (+sos.lng).toFixed(5) : '') + '. Call them now.';
+      if (sos.lat != null) $('sosMap').href = 'https://www.google.com/maps/search/?api=1&query=' + sos.lat + ',' + sos.lng;
+      if (!st.alarm) { st.alarm = setInterval(() => { beep(); try { navigator.vibrate && navigator.vibrate(300); } catch (e) {} }, 1200); }
+      if (st.sosT !== sos.t) { st.sosT = sos.t; try { if ('Notification' in window && Notification.permission === 'granted') new Notification('SOS from the Marg user', { body: 'Open Marg Family now.' }); } catch (e) {} }
+    } else if (st.alarm) { clearInterval(st.alarm); st.alarm = null; }
+  }
+  $('btnAck').onclick = async () => { const sos = await cloud.get('sos').catch(() => null); const t = sos && sos.t || Date.now(); st.ackT = t; try { localStorage.setItem('marg.ack.' + link.code, String(t)); } catch (e) {} sosUI(sos); cloud.put('sosAck', { t: Date.now() }).catch(() => {}); };
+
+  async function poll() {
+    try {
+      const d = await cloud.get(''); st.lastOk = Date.now(); const all = d || {};
+      if (all.loc && typeof all.loc.lat === 'number' && typeof all.loc.lng === 'number') { const l = all.loc; if (!st.loc || l.t !== st.loc.t) { st.trail.push({ lat: l.lat, lng: l.lng }); if (st.trail.length > 600) st.trail.shift(); } st.loc = l; }
+      st.dest = all.dest || null; sosUI(all.sos || null); render();
+    } catch (e) { if (Date.now() - st.lastOk > 15000) { $('sub').textContent = 'No connection to the cloud. Retrying…'; } }
+  }
+  /* send a destination / message */
+  async function sendDest(p) { const d = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: String(p.name || 'Destination').slice(0, 80), lat: p.lat, lng: p.lng, t: Date.now() }; await cloud.put('dest', d); st.dest = d; $('destInfo').textContent = 'Sent: ' + d.name + '. The phone will start guiding when it receives it.'; if (st.map) { if (st.dm) st.dm.setLatLng([p.lat, p.lng]); else st.dm = L.marker([p.lat, p.lng]).addTo(st.map); } }
+  $('btnFind').onclick = async () => {
+    const q = $('q').value.trim(); if (!q) return; const res = $('res'); res.textContent = 'Searching…';
+    try { const r = await Nav.geocode(q, st.loc); res.textContent = ''; if (!r.length) { res.textContent = 'Nothing found. Try a more specific name with the city.'; return; }
+      for (const p of r) { const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Send: ' + p.name; b.onclick = async () => { try { await sendDest(p); res.textContent = ''; } catch (e) { res.textContent = 'Could not send. Check the internet.'; } }; res.appendChild(b); }
+    } catch (e) { res.textContent = 'Search failed. Try again in a moment.'; }
+  };
+  $('q').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnFind').click(); });
+  $('btnPoint').onclick = async () => { if (st.picked) try { await sendDest(st.picked); } catch (e) { $('destInfo').textContent = 'Could not send. Check the internet.'; } };
+  $('btnCancelDest').onclick = async () => { try { await cloud.del('dest'); st.dest = null; await cloud.put('cancel', { t: Date.now() }); $('destInfo').textContent = 'Navigation cancelled.'; } catch (e) { $('destInfo').textContent = 'Could not cancel. Check the internet.'; } };
+  $('btnSay').onclick = async () => { const t = $('say').value.trim(); if (!t) return; try { await cloud.put('say', { id: Date.now().toString(36), text: t.slice(0, 140), t: Date.now() }); $('say').value = ''; $('sayInfo').textContent = 'Sent. It is spoken when their phone next checks (a few seconds).'; } catch (e) { $('sayInfo').textContent = 'Could not send.'; } };
+  $('btnNotify').onclick = async () => { try { const p = await Notification.requestPermission(); $('notifyInfo').textContent = p === 'granted' ? 'Notifications allowed.' : 'Notifications blocked. The alarm sound still plays while this page is open.'; } catch (e) { $('notifyInfo').textContent = 'Notifications are not supported here.'; } beep(); };
+
+  initMap(); poll(); setInterval(poll, 3000); setInterval(render, 5000);
+})();
+</script>
+</body>
+</html>

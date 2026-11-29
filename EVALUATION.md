@@ -148,3 +148,55 @@ If any fail, the report should state the number that failed, not hide it.
 | Accuracy on real phone video | **Not tested** |
 | Accuracy of the downloaded detectors on Indian streets | **Not tested** |
 | Safe for real users | **Not claimed** |
+
+
+## Free-space check and path guidance (freespace.js)
+
+What it is: a name-free floor detector. It learns the floor colours from the bottom centre of the picture, marks everything else as "not floor", measures where the floor ends in each image column (ground-plane geometry, same as the rest of the app) and reports how far each of three lanes (left, ahead, right) is clear. It turns that into a spoken instruction.
+
+How it was checked: by eye on 9 real phone screenshots of an Indian hostel room, a balcony with chequered tiles, a door, a sink and two staircases. There is NO ground truth for distance, so no accuracy number exists. It was also exercised in a headless browser with a fake camera.
+
+What the checks showed:
+- Furniture, walls, doors, hanging clothes and a bed were separated from the floor sensibly, and a chequered floor was handled.
+- A staircase going down was read as floor ("no obstacle seen"). This is a known failure: the check sees things standing on the floor, not holes or drops. A repeating-edge test for stairs did not separate stairs from tiles in these photos, so none is shipped.
+- If the floor patch at the bottom of the view is really a wall or a door, a wall check catches most close-up cases and blocks all lanes.
+- Distances depend strongly on phone tilt. The app reads the phone's tilt sensor when it is available; otherwise it uses the Settings tilt.
+
+Before any blind user relies on it, run the real-test protocol above with this check switched on and record: false "no obstacle seen" calls (the dangerous kind), false stops, and how often the floor was misread on the real floors where it will be used.
+
+## Edge-case register (what is handled, what is not)
+
+| Case | Handling | Residual risk |
+|---|---|---|
+| Hand/wrist shake while walking | Gyro-based steadiness, no "hold steady" message; per-frame tilt and roll compensation | Sensor signs not verified on a real phone; non-portrait wrist orientation uses Settings tilt, no roll |
+| Wrong camera height | Self-calibrates from whole upright person boxes (needs ≥8 agreeing samples) | Does not trigger if tilt/FOV vary; falls back to Settings height |
+| Distance over-estimated | Floor-check distances shortened by 10% and 0.3 m (tilt error + walking during one cycle) | Makes warnings slightly earlier than strictly needed |
+| Camera freezes / stalls | Watchdog: after 2 s of no new frames, says "Camera has stopped" and forces STOP | None known |
+| Lens covered / dark | "I cannot see the floor well" instead of "clear" | Dim-but-not-dark rooms may still mislead |
+| Floor model contaminated by feet or obstacle | Re-learns after repeated mismatch | Three-patch voting not implemented |
+| Wall coloured like floor | Floor-colour-above-horizon test caps all lanes at 1.4 m | Plain wall in poor light may still be missed |
+| Stairs down, drops, open drains | NOT detected by the floor check (read as floor). Spoken reminder every 45 s to use the cane | Fundamental to camera-only; needs a depth sensor or a trained detector |
+| Glass doors, mirrors, glossy floors | NOT reliably detected | Fundamental; keep cane |
+| Fast vehicles, TTC | Looming + known-height + ground-plane EKF; ~8% distance error in simulation only | Never validated on real Indian footage |
+| Object detectors still loading | Floor check runs alone | No explicit notice yet |
+
+Not validated on real footage. Use only as a secondary aid with a cane, with a sighted companion for first trials.
+
+## Depth model (added after the colour floor check)
+
+`depth.js` turns a metric depth map (Depth Anything V2 Small, indoor or outdoor, exported by `tools/export_depth.py`) into obstacle distances for the left, ahead and right lanes, and flags drops. The scale is re-checked every frame against the floor at the user's feet.
+
+Tested only on synthetic scenes (boxes, walls, a 0.5 m drop, noise, wrong model scale). Results: box at 2.0 m reads 1.82-2.00 m; walls read exactly; a 0.5 m drop is flagged 2.7-2.8 m (reported ~0.8 m nearer, as the edge is first seen from beyond); a 0.18 m step is NOT flagged by design (below the noise floor); a 0.2 m kerb-height object at 1.5 m is NOT seen. A wrong phone tilt of 15 degrees makes every lane read about 2.7 m, so the tilt sensor must be right.
+
+NOT tested with the real network or on real footage: the model file was not available in the build environment. The first real test must check speed (aim for 3-6 updates per second), whether "depth running" appears in the status line, and whether distances match a tape measure.
+
+Colour check and depth are combined: depth first; the colour check may pull a lane in to no closer than 2 m on its own.
+
+## Family sharing and navigation (tested with simulated data only)
+
+Tested with a mocked database, a mocked place search and a fabricated route: location reaches the family page, the family can send a destination that the phone starts following, SOS reaches the family page and the acknowledgement is spoken on the phone, off-route detection triggers after 3 bad fixes, and a wrong starting direction is announced. NOT tested: real GPS walking, the real OSRM and Nominatim servers, real Firebase, battery use over time, the phone screen locking.
+
+Known weak points: the browser may pause GPS and sharing when the screen locks; the family page alarm only works while open; OSM walking data in India is incomplete; GPS error indoors can be 30 m or more, which can make "arrived" and "off route" wrong.
+
+## Phone GPU option
+"Use the phone graphics chip" tries the WebGPU build of onnxruntime-web and falls back to CPU on any failure. Not measured: the 8-bit depth model may not run faster on GPU (8-bit operators are often not supported there). Compare the milliseconds in the Details section with it on and off.

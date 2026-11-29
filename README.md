@@ -126,3 +126,7 @@ Simulated tests are in `EVALUATION.md`. They are not real-world proof. To measur
 - No pretrained India model exists for pedestrians, stray animals, potholes, stairs or glass doors, so those rely on generic or zero-shot models until you train your own.
 - Vibration strength cannot be set directly in a browser. Marg varies pulse length and rate instead.
 - Accuracy has been measured in simulation only. Not tested on real video, with real users or in real traffic.
+
+
+## Family link, location sharing and navigation
+See FAMILY_SETUP.md. Files: `family.html` (the family page), `share.js` (cloud client), `nav.js` (place search, walking route, spoken directions), `depth.js` (depth-model obstacle and drop check), `tools/export_depth.py` (exports the depth models).

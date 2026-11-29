@@ -53,6 +53,8 @@
         <button id="btnFlip" class="ghost" disabled>Flip camera</button>
         <label class="ghost btn">Test with video<input type="file" id="fileVideo" accept="video/*"></label>
       </div>
+      <p class="msg" id="navStatus" role="status"></p>
+      <button id="btnSOS" class="ghost wide sosbtn" type="button">SOS: press and hold</button>
       <p class="msg" id="status">Models load the first time you start. This needs internet once.</p>
 
       <details class="more">
@@ -116,7 +118,12 @@
         <h2>Alerts</h2>
         <label class="tog"><input type="checkbox" id="vib" checked><span>Vibration</span></label>
         <label class="tog"><input type="checkbox" id="beep"><span>Audio beeps</span></label>
-        <label class="tog"><input type="checkbox" id="speak"><span>Spoken alerts (object, direction, distance)</span></label>
+        <label class="tog"><input type="checkbox" id="speak" checked><span>Spoken guidance (obstacles, which way to move, path clear)</span></label>
+        <label class="tog"><input type="checkbox" id="level" checked><span>Compensate for hand tilt and roll (uses the phone motion sensors)</span></label>
+        <label class="tog"><input type="checkbox" id="fsmap" checked><span>Show floor map (red = not floor, yellow line = where the floor ends)</span></label>
+        <label class="tog"><input type="checkbox" id="gpu"><span>Use the phone graphics chip for models (experimental, reload the page after changing). Falls back to the normal mode if it fails.</span></label>
+        <label class="f"><span>Where you are walking (picks the depth model)</span><select id="place"><option value="indoor" selected>Indoors</option><option value="outdoor">Outdoors</option></select></label>
+        <label class="f"><span>Say "no obstacle seen" every</span><select id="clearEvery"><option value="0">Never</option><option value="5">5 seconds</option><option value="8" selected>8 seconds</option><option value="15">15 seconds</option></select></label>
         <div class="row3"><button id="btnTestVib" class="ghost">Test vibration</button><button id="btnTestBeep" class="ghost">Test beep</button><button id="btnTestVoice" class="ghost">Test voice</button></div>
         <p class="hint">Vibration gets faster and stronger as risk rises. A slow double pulse means the camera view is too poor to trust. Vibration works on Android Chrome only.</p>
       </div>
@@ -152,6 +159,21 @@
         <label class="f"><span>Tape distances in metres, in the order you reach them</span><input type="text" id="recMarks" value="6,5,4,3,2,1"></label>
         <div class="row2" style="margin-top:12px"><button id="btnRec" class="ghost">Start recording</button><button id="btnMark" class="ghost" disabled>Mark</button></div>
         <p class="hint" id="recInfo">Not recording. Start the camera first.</p>
+      </div>
+      <div class="card">
+        <h2>Family and navigation</h2>
+        <p class="hint">Family sees where you are on a map, can send you a destination, and gets your SOS. Needs a free cloud database: see FAMILY_SETUP.md (5 minutes, once).</p>
+        <label class="f"><span>Cloud database address</span><input type="text" id="cloudDb" placeholder="https://your-project-default-rtdb.firebaseio.com" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+        <div class="row2"><button id="btnMakeLink" class="ghost" type="button">Create family link</button><button id="btnNewCode" class="ghost" type="button">New secret link</button></div>
+        <label class="f"><span>Link for your family (keep it private: anyone with it can see your location)</span><input type="text" id="famLink" readonly></label>
+        <div class="row2"><button id="btnCopyLink" class="ghost" type="button">Copy link</button><button id="btnShareLink" class="ghost" type="button">Share link</button></div>
+        <label class="tog"><input type="checkbox" id="shareLoc"><span>Share my location with family</span></label>
+        <p class="hint" id="famStatus"></p>
+        <label class="f"><span>Go to a place (type or speak it, add the city)</span><input type="text" id="destQ" placeholder="e.g. Deccan Gymkhana bus stop, Pune" autocomplete="off"></label>
+        <div class="row2"><button id="btnMic" class="ghost" type="button">Speak destination</button><button id="btnGo" class="ghost" type="button">Find and go</button></div>
+        <div id="destRes" class="rchips"></div>
+        <button id="btnStopNav" class="ghost wide" type="button">Stop navigation</button>
+        <p class="hint">Walking directions use OpenStreetMap data. In some areas it misses lanes and shortcuts, and phone GPS can be 10 to 20 metres off. Treat the directions as a hint, not a guarantee.</p>
       </div>
     </section>
 
@@ -206,6 +228,10 @@
 </div>
 
 <script src="core.js"></script>
+<script src="freespace.js"></script>
+<script src="depth.js"></script>
+<script src="share.js"></script>
+<script src="nav.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

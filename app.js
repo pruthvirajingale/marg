@@ -38,11 +38,11 @@ const MODELS = [
 ];
 
 /* ================= settings ================= */
-const S = {minScore:0.35, hfov:66, camH:1.3, tilt:0, estimator:'ekf', obst:true, lowlight:true, vib:true, beep:false, speak:false};
-const SETTING_IDS = ['conf','fov','camH','tilt','estimator','obst','lowlight','vib','beep','speak'];
+const S = {minScore:0.35, hfov:66, camH:1.3, tilt:0, estimator:'ekf', obst:true, lowlight:true, vib:true, beep:false, speak:true, fsmap:true, level:true, clearEvery:8, place:'indoor', gpu:false, shareLoc:false, v:2};
+const SETTING_IDS = ['conf','fov','camH','tilt','estimator','obst','lowlight','vib','beep','speak','fsmap','level','clearEvery','place','gpu'];
 function readSettings(){
-  S.minScore = +$('conf').value; S.hfov = +$('fov').value; S.camH = +$('camH').value || 1.3; S.tilt = +$('tilt').value; S.estimator = $('estimator').value;
-  for (const k of ['obst','lowlight','vib','beep','speak']) S[k] = $(k).checked;
+  S.minScore = +$('conf').value; S.hfov = +$('fov').value; S.camH = +$('camH').value || 1.3; S.tilt = +$('tilt').value; S.estimator = $('estimator').value; S.clearEvery = +$('clearEvery').value; S.place = $('place').value;
+  for (const k of ['obst','lowlight','vib','beep','speak','fsmap','level','gpu']) S[k] = $(k).checked;
   $('estNote').textContent = S.estimator === 'fusion' ? 'Blends three cues. Simple and fast.' : S.estimator === 'ekf-cons' ? 'Warns earlier and more often. In tests it raised many false alarms.' : 'Tracks distance and approach speed over time and knows how sure it is.';
   if (typeof pipe !== 'undefined'){ pipe.estimator = S.estimator; pipe.minScore = S.minScore; }
   $('vConf').textContent = S.minScore.toFixed(2); $('vFov').textContent = S.hfov + '°'; $('vTilt').textContent = S.tilt + '°';
@@ -51,7 +51,11 @@ function readSettings(){
 function restoreSettings(){
   const o = store.get('marg-settings', null); if (!o) return;
   $('conf').value = o.minScore ?? 0.35; $('fov').value = o.hfov ?? 66; $('camH').value = o.camH ?? 1.3; $('tilt').value = o.tilt ?? 0; if (o.estimator) $('estimator').value = o.estimator;
-  for (const k of ['obst','lowlight','vib','beep','speak']) if (o[k] != null) $(k).checked = o[k];
+  for (const k of ['obst','lowlight','vib','beep','speak','fsmap','level','gpu']) if (o[k] != null) $(k).checked = o[k];
+  if (o.clearEvery != null) $('clearEvery').value = o.clearEvery;
+  if (o.place) $('place').value = o.place;
+  S.shareLoc = !!o.shareLoc; if ($('shareLoc')) $('shareLoc').checked = S.shareLoc;
+  if (o.v !== 2) $('speak').checked = true;           // spoken guidance is on by default from this version
 }
 
 /* ================= geometry / statistics ================= */
@@ -75,8 +79,8 @@ function updateQuality(v){
   const lap = lq / c - (ls / c) * (ls / c);
   let diff = 0; if (prevGray){ for (let i = 0; i < n; i++) diff += Math.abs(g[i] - prevGray[i]); diff /= n; } prevGray = g;
   Q.mean = mean; Q.sd = sd; Q.lap = lap; Q.diff = diff;
-  Q.bright = clamp((mean / 255 - 0.06) / 0.2); Q.sharp = clamp((lap - 8) / 80); Q.steady = 1 - clamp((diff - 5) / 22); Q.clear = clamp((sd - 4) / 12);
-  Q.all = Math.pow(Math.max(1e-4, Q.bright * Q.sharp * Q.steady * Q.clear), 0.25);
+  Q.bright = clamp((mean / 255 - 0.06) / 0.2); Q.sharp = clamp((lap - 8) / 80); Q.steady = FS.rate != null && performance.now() - FS.rateT < 800 ? 1 - clamp((FS.rate - 120) / 220) : 1 - clamp((diff - 18) / 30); Q.clear = clamp((sd - 4) / 12);
+  Q.all = Math.pow(Math.max(1e-4, Q.bright * Q.sharp * Q.clear), 1 / 3) * (0.6 + 0.4 * Q.steady);      // shaking only lowers trust a little; darkness, blur and a covered lens lower it a lot
 }
 const relRows = [['bright','Light'],['sharp','Sharp'],['steady','Steady'],['clear','Lens'],['all','Overall']];
 $('rel').innerHTML = relRows.map(([k, n]) => `<span>${n}</span><div class="bar"><i id="rb-${k}"></i></div><b id="rv-${k}">–</b>`).join('');
@@ -92,6 +96,20 @@ function paintQuality(){
 /* ================= loaders ================= */
 const loaded = {};
 const loadScript = src => loaded[src] ||= new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => { delete loaded[src]; rej(new Error('Could not load ' + src.split('/').slice(-3).join('/') + '. Check your internet connection.')); }; document.head.appendChild(s); });
+
+/* ONNX Runtime loader. With "Use phone GPU" on, tries the WebGPU build first and falls back to the plain CPU build (WebAssembly) on any failure. */
+async function loadOrt(){
+  if (window.ort) return; const gpuOk = S.gpu && 'gpu' in navigator;
+  if (gpuOk){ try { await loadScript(ORT_BASE + 'ort.webgpu.min.js'); } catch (e) { log('GPU runtime could not load, using CPU.'); } }
+  if (!window.ort) await loadScript(ORT_BASE + 'ort.min.js');
+  try { ort.env.wasm.wasmPaths = ORT_BASE; } catch (e) {}
+}
+let ortEp = 'cpu';
+async function mkSession(bytes){
+  const tries = (S.gpu && 'gpu' in navigator) ? [['webgpu'], ['wasm']] : [['wasm']];
+  let err; for (const ep of tries){ try { const s = await ort.InferenceSession.create(bytes, {executionProviders:ep}); ortEp = ep[0] === 'webgpu' ? 'gpu' : 'cpu'; return s; } catch (e) { err = e; log('Could not start on ' + ep[0] + ': ' + ((e && e.message) || e).toString().slice(0, 90)); } }
+  throw err;
+}
 async function fetchBuf(url, cb){
   const r = await fetch(url); if (!r.ok) throw new Error('Download failed (' + r.status + '): ' + url);
   const total = +r.headers.get('content-length') || 0; if (!r.body || !r.body.getReader) return r.arrayBuffer();
@@ -149,11 +167,11 @@ async function makeRunner(m, log, extra){
     }};
   }
   if (m.kind === 'onnx' || m.kind === 'onnx-custom'){
-    log('Loading ONNX Runtime…'); if (!window.ort) await loadScript(ORT_BASE + 'ort.min.js'); try { ort.env.wasm.wasmPaths = ORT_BASE; } catch (e) {}
+    log('Loading ONNX Runtime…'); await loadOrt();
     let buf;
     if (extra && extra.file) buf = await extra.file.arrayBuffer();
     else buf = await fetchBuf(extra && extra.url ? extra.url : m.url, (g, t) => log('Downloading model ' + (g / 1048576).toFixed(1) + (t ? ' of ' + (t / 1048576).toFixed(1) : '') + ' MB'));
-    log('Starting model…'); const sess = await ort.InferenceSession.create(new Uint8Array(buf), {executionProviders:['wasm']});
+    log('Starting model…'); const sess = await mkSession(new Uint8Array(buf));
     const SZ = (extra && extra.size) || m.size || 640; const names = (extra && extra.names && extra.names.length) ? extra.names : COCO;
     const cv = document.createElement('canvas'); cv.width = cv.height = SZ; const cx2 = cv.getContext('2d', {willReadFrequently:true});
     return {async detect(v){
@@ -225,7 +243,7 @@ async function addMember(modelOrId, extra = {}){
   if (m.kind === 'onnx-custom' && !(extra.file || extra.url)){ status('Choose an .onnx file or enter a URL first.'); return null; }
   const names = extra.names && extra.names.length ? extra.names : null;
   const tier = extra.tier || m.tier || 'fast';
-  const mem = newMember(extra.label || m.name, {specialist:extra.specialist, tier, scale:m.kind === 'owl' ? 2.5 : 1, group:extra.group, ref:extra.ref, min:extra.minScore || 0,
+  const mem = newMember(extra.label || m.name, {specialist:extra.specialist, tier, scale:m.kind === 'owl' ? 2.5 : 1, group:extra.group, ref:extra.ref, min:extra.minScore || 0, cadence:extra.cadence,
     keep:extra.keep && extra.keep.length ? new Set(extra.keep.map(norm)) : null});
   A.members.push(mem); renderMembers(); chip('loading…');
   try {
@@ -258,7 +276,7 @@ async function addInstalled(e){
   let names = e.names || null;
   if (!names && e.names_file){ try { names = (await (await fetch('models/' + e.names_file)).text()).split('\n').map(x => x.trim()).filter(Boolean); } catch (err) {} }
   const url = new URL('models/' + e.file, location.href).href;
-  return addMember({id:'inst:' + e.id, kind:'onnx', url, size:e.size || 640, name:e.name}, {names, label:e.name, specialist:!!e.specialist, keep:e.keep, minScore:e.minScore, group:e.group, tier:e.tier || 'fast', ref:{t:'i', id:e.id}});
+  return addMember({id:'inst:' + e.id, kind:'onnx', url, size:e.size || 640, name:e.name}, {names, label:e.name, specialist:!!e.specialist, keep:e.keep, minScore:e.minScore, cadence:e.cadence, group:e.group, tier:e.tier || 'fast', ref:{t:'i', id:e.id}});
 }
 async function loadInstalled(){
   try { const r = await fetch('models/models.json', {cache:'no-cache'}); if (r.ok){ const j = await r.json(); A.installed = Array.isArray(j.models) ? j.models : []; } } catch (e) { A.installed = []; }
@@ -328,13 +346,15 @@ function setRunningUI(on){
 }
 async function startAll(){
   if (!(await startCamera())) return;
-  A.running = true; setRunningUI(true); startHaptics(); refreshChip(); tick();
+  FS.eng = null; FS.guide = new FreeSpace.Guide(); FS.out = null; FS.lastKey = ''; FS.lastRemind = performance.now();
+  A.running = true; setRunningUI(true); startHaptics(); refreshChip(); tick(); if (S.shareLoc) ensureWatch();
+  if (S.speak) setTimeout(() => say('Marg is on. I cannot see steps or drops. Keep using your cane.'), 400);
   if (!A.members.length) await autoStartModels();
 }
 function stopAll(){
   A.running = false; stopCamera(); $('ph').classList.remove('hide'); setRunningUI(false); $('btnFlip').disabled = true;
   try { navigator.vibrate && navigator.vibrate(0); } catch (e) {} try { wakeLock && wakeLock.release(); } catch (e) {}
-  clearTimeout(hTimer); octx.clearRect(0, 0, ov.width, ov.height); A.risk = 0; A.level = 0; setNear('Ready', 'Tap Start guiding', 0); refreshChip();
+  clearTimeout(hTimer); octx.clearRect(0, 0, ov.width, ov.height); A.risk = 0; A.level = 0; A.dRisk = 0; A.dLevel = 0; FS.out = null; FS.res = null; setNear('Ready', 'Tap Start guiding', 0); refreshChip();
 }
 
 /* ================= main loop ================= */
@@ -352,15 +372,16 @@ function tick(){
     if (ov.width !== vw || ov.height !== vh){ ov.width = vw; ov.height = vh; $('viewport').style.aspectRatio = vw + '/' + vh; }
     const now = performance.now();
     if (now - A.lastQ > 200){ A.lastQ = now; updateQuality(video); paintQuality(); }
+    fsStep(now, vw, vh);
     if (!A.busy && !A.paused){
       const m = pickMember(now);
       if (m){
-        A.busy = true; m.lastRunStart = now; const src = frameSource();
+        A.busy = true; m.lastRunStart = now; const src = frameSource(); m.capTilt = camTilt();
         m.runner.detect(src).then(d => {
           const t1 = performance.now();
           m.lastDets = d.map(x => ({x:x.x, y:x.y, w:x.w, h:x.h, score:Math.min(0.99, x.score * m.scale), raw:x.label, label:norm(x.label)})).filter(x => (!m.keep || m.keep.has(x.label)) && x.score >= m.min);
           m.lastT = t1; m.lat = m.lat ? lerp(m.lat, t1 - now, 0.3) : t1 - now; m.n = m.lastDets.filter(x => x.score >= S.minScore).length; updateMemberLine(m);
-          onDetections(fuseMembers(t1), t1, t1 - now);
+          A.capTilt = m.capTilt; onDetections(fuseMembers(t1), t1, t1 - now);
         }).catch(e => { console.error(e); status('Detection error (' + m.name + '): ' + (e.message || e)); })
           .finally(() => { A.busy = false; });
       }
@@ -378,11 +399,10 @@ function onDetections(raw, t, ms){
   const t0 = performance.now();
   let dets = raw;
   if (S.obst) dets = dets.filter(d => !COCO.includes(d.label) || OBST.has(d.label));
-  const f = (vw / 2) / Math.tan(S.hfov * Math.PI / 360), horizonY = vh / 2 - f * Math.tan(S.tilt * Math.PI / 180);
-  const cx = makeCx({vw, vh, hfov:S.hfov, tilt:S.tilt, camH:S.camH, q:Q});
+  const cx = makeCx({vw, vh, hfov:S.hfov, tilt:A.capTilt != null ? A.capTilt : camTilt(), camH:S.camH, q:Q});
   pipe.estimator = S.estimator; pipe.minScore = S.minScore;
   const out = pipe.step(dets, t, cx), res = out.res, top = out.top;
-  A.risk = out.risk; A.level = out.level; A.lowConf = out.lowConf; A.top = top; A.tProc = performance.now() - t0;
+  A.dRisk = out.risk; A.dLevel = out.level; A.lowConf = out.lowConf; A.top = top; A.tProc = performance.now() - t0; mergeLevels(); A.res = res;
   if (REC.on) recFrame(t, dets, vw, vh);
   render(res, vw, vh); announce(top, vw, t);
   if (A.log.length < 6000) A.log.push([Math.round(t), live().map(m => m.name).join('+').replace(/,/g, ';'), ms.toFixed(1), res.length, A.risk.toFixed(3), top ? top.label : '', top && top.Z != null ? top.Z.toFixed(2) : '', top && isFinite(top.ttc) ? top.ttc.toFixed(2) : '', Q.all.toFixed(2), S.estimator]);
@@ -401,23 +421,29 @@ function render(res, vw, vh){
     const tw = octx.measureText(txt).width + 10, ty = Math.max(0, b.y - fs - 6);
     octx.fillStyle = col; octx.fillRect(b.x, ty, tw, fs + 6); octx.fillStyle = '#03141b'; octx.fillText(txt, b.x + 5, ty + 3);
   }
+  drawFreeSpace(vw, vh, lw, fs);
   const rk = A.risk; $('riskfill').style.width = (rk * 100).toFixed(0) + '%'; $('riskfill').style.background = riskColor(rk);
-  let cls = ['clear', 'caution', 'warning', 'danger'][A.level], label = LEVELS[A.level];
+  let cls = ['clear', 'caution', 'warning', 'danger'][A.level], label = A.level === 0 ? 'NOTHING SEEN' : LEVELS[A.level];
   if (A.lowConf && A.level < 2){ cls = 'low'; label = 'LOW CONFIDENCE'; }
   const st = $('state'); st.className = 'pill ' + cls; st.textContent = label;
   const top = A.top;
-  if (top && A.risk >= 0.12){
+  const fo = FS.out;
+  if (top && A.dRisk >= 0.12){
     const parts = []; if (top.Z != null) parts.push((top.confLabel === 'low' ? 'about ' : '') + top.Z.toFixed(1) + ' m'); if (isFinite(top.ttc) && top.ttc < 15) parts.push('reaches you in ' + top.ttc.toFixed(1) + ' s');
-    setNear(pretty(top.label) + ' ' + dirOf(top.box, vw), DROP_NOTE[top.label] ? DROP_NOTE[top.label] : (parts.join(' · ') || 'Nearby'), A.level);
-  } else if (A.lowConf) setNear('Camera view is poor', Q.bright < 0.3 ? 'Too dark to see the path well' : Q.clear < 0.3 ? 'The lens may be covered' : Q.sharp < 0.3 ? 'Image is blurred' : 'Hold the phone steady', 0);
-  else setNear('Path clear', res.length ? res.length + ' object' + (res.length > 1 ? 's' : '') + ' in view, none close' : 'No obstacles in view', 0);
+    setNear(pretty(top.label) + ' ' + dirOf(top.box, vw), (DROP_NOTE[top.label] ? DROP_NOTE[top.label] : (parts.join(' · ') || 'Nearby')) + (fo && fo.level !== 'clear' && fo.level !== 'unsure' && /left|right/.test(fo.advice) ? ' · Move ' + fo.advice : ''), A.level);
+  } else if (fo && (fo.level === 'stop' || fo.level === 'caution')) setNear(fo.short, fo.text, A.level);
+  else if (A.lowConf) setNear('Camera view is poor', Q.bright < 0.3 ? 'Too dark to see the path well' : Q.clear < 0.3 ? 'The lens may be covered' : Q.sharp < 0.3 ? 'Image is blurred' : FS.rate > 120 ? 'The camera is moving fast. Slow your arm.' : 'The view is unclear. Use your cane.', 0);
+  else if (fo && fo.level === 'clear') setNear('No obstacle seen', fo.text + ' I cannot see steps or drops. Use your cane.', 0);
+  else if (fo && fo.level === 'unsure') setNear('Floor unclear', fo.text, 0);
+  else setNear('Nothing detected', (res.length ? res.length + ' object' + (res.length > 1 ? 's' : '') + ' seen, none close. ' : '') + 'This does not mean the path is safe. Keep using your cane.', 0);
   $('dets').querySelector('tbody').innerHTML = res.slice(0, 6).map(r => { return `<tr><td>${esc(pretty(r.label))}</td><td>${r.Z != null ? r.Z.toFixed(1) + ' m' : '–'}</td><td>${isFinite(r.ttc) && r.ttc < 30 ? r.ttc.toFixed(1) + ' s' : '–'}</td><td style="color:${riskColor(r.risk)}">${r.risk.toFixed(2)}</td><td>${r.confLabel || ''}</td></tr>`; }).join('') || '<tr><td colspan="5" style="color:var(--muted)">No obstacles in view</td></tr>';
-  $('pipe').textContent = `Last detector pass ${A.lat.toFixed(0)} ms · merge and risk ${A.tProc.toFixed(1)} ms · ${live().length} active · ${A.fps.toFixed(1)} updates per second`;
+  $('pipe').textContent = `Last detector pass ${A.lat.toFixed(0)} ms · merge and risk ${A.tProc.toFixed(1)} ms · ${live().length} active · ${A.fps.toFixed(1)} updates per second · ${ortEp.toUpperCase()} · depth ${DP.status}${DP.ms ? ' ' + DP.ms.toFixed(0) + ' ms' : ''}`;
   refreshChip();
 }
 
 /* ================= alerts: haptics, beeps, speech ================= */
 let hTimer = null, actx = null;
+A.dRisk = 0; A.dLevel = 0; A.res = [];
 function beep(freq, ms){
   try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = freq; o.type = 'sine';
     g.gain.value = 0.0001; g.gain.exponentialRampToValueAtTime(0.12, actx.currentTime + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + ms / 1000); o.connect(g); g.connect(actx.destination); o.start(); o.stop(actx.currentTime + ms / 1000 + 0.02); } catch (e) {}
@@ -442,6 +468,107 @@ function announce(top, vw, t){
   A.lastSay = t; A.lastSayKey = key;
   const txt = DROP_NOTE[top.label] ? `${pretty(top.label)} ${dir}. ${DROP_NOTE[top.label]}` : `${pretty(top.label)} ${dir}${top.Z != null ? ', ' + Math.round(top.Z) + ' metres' : ''}`;
   $('announce').textContent = txt; if (S.speak) say(txt);
+}
+
+
+/* ================= free space, tilt sensor and path guidance ================= */
+const FS = {eng:null, guide:new FreeSpace.Guide(), cv:document.createElement('canvas'), ctx:null, res:null, out:null, t:0, pitch:null, lastKey:'', lastSayT:0, lastRemind:0, lastClearT:0};
+const D2R = Math.PI / 180, R2D = 180 / Math.PI; FS.raw = {tilt:null, roll:0, t:0}; FS.rate = null; FS.rateT = 0;
+window.addEventListener('deviceorientation', e => {                       // fused sensor: steady while walking, unlike a raw accelerometer
+  if (e.beta == null || e.gamma == null) return; const b = e.beta * D2R, g = e.gamma * D2R;
+  const ux = -Math.sin(g) * Math.cos(b), uy = Math.sin(b), uz = Math.cos(g) * Math.cos(b);        // world "up" in the phone's own axes
+  FS.raw.tilt = Math.asin(Math.max(-1, Math.min(1, uz))) * R2D;           // + = camera pitched down
+  FS.raw.roll = Math.atan2(ux, uy) * R2D; FS.raw.t = performance.now();    // sideways lean of the picture
+});
+window.addEventListener('devicemotion', e => { const r = e.rotationRate; if (!r || r.alpha == null) return; const v = Math.hypot(r.alpha, r.beta, r.gamma); FS.rate = FS.rate == null ? v : FS.rate * 0.7 + v * 0.3; FS.rateT = performance.now(); });
+const sensorOk = () => S.level && FS.raw.tilt != null && performance.now() - FS.raw.t < 600 && /portrait-primary/.test((screen.orientation && screen.orientation.type) || 'portrait-primary');
+const camTilt = () => sensorOk() ? clamp(FS.raw.tilt, -40, 70) : S.tilt;
+const camRoll = () => sensorOk() ? clamp(FS.raw.roll, -10, 10) : 0;      // rolls beyond 10 degrees are left alone (the picture would need too much cropping)
+function mergeLevels(){
+  const g = FS.out, fl = !g ? 0 : g.level === 'stop' ? 2 : g.level === 'caution' ? 1 : 0, fr = !g ? 0 : g.level === 'stop' ? 0.62 : g.level === 'caution' ? 0.3 : 0;
+  A.level = Math.max(A.dLevel, fl); A.risk = Math.max(A.dRisk, fr);
+}
+
+/* ---- depth model: metric depth from the camera picture (see depth.js) ---- */
+const DP = {sess:null, kind:'', nav:new DepthNav.DepthNav(), busy:false, last:null, t:0, ms:0, status:'off', cv:null, ctx:null, loading:false, W:224, H:294};
+async function loadDepth(){
+  if (DP.loading || (DP.sess && DP.kind === S.place)) return; DP.loading = true;
+  try {
+    const url = 'models/depth_' + S.place + '.onnx', head = await fetch(url, {method:'HEAD'}); if (!head.ok){ DP.status = 'missing'; DP.sess = null; return; }
+    await loadOrt();
+    const buf = await (await fetch(url)).arrayBuffer(); DP.sess = await mkSession(new Uint8Array(buf));
+    DP.kind = S.place; DP.nav = new DepthNav.DepthNav(); DP.last = null; DP.status = 'ready'; log('Depth model ready (' + S.place + ')');
+  } catch (e) { DP.status = 'error'; DP.sess = null; log('Depth model failed: ' + (e.message || e)); }
+  finally { DP.loading = false; }
+}
+async function depthStep(now, vw, vh){
+  if (DP.busy || !DP.sess || vw >= vh || now - DP.t < 220) return;                 // portrait pictures only (the model is exported portrait)
+  DP.busy = true; DP.t = now;
+  try {
+    const W = DP.W, H = DP.H; if (!DP.cv){ DP.cv = document.createElement('canvas'); DP.cv.width = W; DP.cv.height = H; DP.ctx = DP.cv.getContext('2d', {willReadFrequently:true}); }
+    const tilt = camTilt(), roll = camRoll(), camH = pipe.camH || S.camH;
+    DP.ctx.drawImage(video, 0, 0, W, H);
+    if (Math.abs(roll) >= 1){ DP.ctx.save(); DP.ctx.translate(W / 2, H / 2); DP.ctx.rotate(-roll * D2R); DP.ctx.drawImage(video, -W / 2, -H / 2, W, H); DP.ctx.restore(); }
+    const px = DP.ctx.getImageData(0, 0, W, H).data, n = W * H, f = new Float32Array(3 * n), M = [0.485, 0.456, 0.406], SD = [0.229, 0.224, 0.225];
+    for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) f[c * n + i] = (px[i * 4 + c] / 255 - M[c]) / SD[c];
+    const t0 = performance.now(), out = await DP.sess.run({[DP.sess.inputNames[0]]:new ort.Tensor('float32', f, [1, 3, H, W])});
+    const d = out[DP.sess.outputNames[0]].data; DP.ms = performance.now() - t0;
+    const r = DP.nav.analyse(d, W, H, {hfov:S.hfov, tilt, camH, aspect:vh / vw}); DP.last = {r, t:performance.now()}; DP.status = 'running';
+  } catch (e) { DP.status = 'error'; log('Depth step failed: ' + (e.message || e)); }
+  finally { DP.busy = false; }
+}
+function fsStep(now, vw, vh){
+  if (now - FS.t < 140) return; FS.t = now;
+  const long = 128, w = vw >= vh ? long : Math.round(long * vw / vh), h = vw >= vh ? Math.round(long * vh / vw) : long;
+  if (!FS.eng || FS.eng.o.w !== w || FS.eng.o.h !== h){ FS.eng = new FreeSpace.FreeSpace({w, h}); FS.cv.width = w; FS.cv.height = h; FS.ctx = FS.cv.getContext('2d', {willReadFrequently:true}); }
+  let r; try {
+    const roll = camRoll();
+    FS.ctx.drawImage(video, 0, 0, w, h);                                        // the plain picture also fills the corners the levelled picture leaves empty
+    if (Math.abs(roll) >= 1){ FS.ctx.save(); FS.ctx.translate(w / 2, h / 2); FS.ctx.rotate(-roll * D2R); FS.ctx.drawImage(video, -w / 2, -h / 2, w, h); FS.ctx.restore(); }
+    r = FS.eng.analyse(FS.ctx.getImageData(0, 0, w, h).data, {hfov:S.hfov, tilt:camTilt(), camH:(pipe.camH || S.camH)});
+  } catch (e) { return; }
+  // watchdog: a frozen camera must never read as "clear"
+  if (video.currentTime !== FS.vt){ FS.vt = video.currentTime; FS.vtT = now; }
+  if (now - (FS.vtT || now) > 2000){ if (now - (FS.frozenSay || 0) > 6000){ FS.frozenSay = now; fsSay('Camera has stopped. Stop and use your cane.', now); } FS.res = r; FS.out = {level:'stop', advice:'stop', text:'Camera stopped', short:'CAMERA STOPPED', ahead:0, left:0, right:0}; mergeLevels(); return; }
+  loadDepth(); depthStep(now, vw, vh);
+  const dr = DP.last && performance.now() - DP.last.t < 1200 && DP.last.r.ok ? DP.last.r : null;         // a depth reading no older than 1.2 s
+  let lz = {left:r.lanes.left.z, ahead:r.lanes.ahead.z, right:r.lanes.right.z};
+  if (dr) lz = DepthNav.merge(lz, dr);                                                                    // depth first; colour may only pull a lane in to 2 m
+  // conservative distances: tilt/height error (~10%) plus what a walker covers during one analysis cycle (~0.3 m). Never makes a reading farther.
+  for (const k of ['left','ahead','right']) if (lz[k] < 8) lz[k] = Math.max(0.3, lz[k] * 0.9 - 0.3);
+  const seeing = (r.ok && r.floorFrac > 0.05 || (dr && dr.points > 200)) && Q.bright > 0.15 && Q.clear > 0.2;   // too dark or lens covered: say so instead of guessing
+  r.depthOn = !!dr;
+  FS.res = r; FS.out = FS.guide.step(lz, seeing, dr ? dr.drop : null);
+  mergeLevels(); render(A.res || [], vw, vh); guidanceVoice(now);
+}
+function drawFreeSpace(vw, vh, lw, fs){
+  const r = FS.res, g = FS.out; if (!r || !g) return;
+  if (S.fsmap){                                                                  // red tint on everything that is not floor
+    if (!FS.mapCv || FS.mapCv.width !== r.w || FS.mapCv.height !== r.h){ FS.mapCv = document.createElement('canvas'); FS.mapCv.width = r.w; FS.mapCv.height = r.h; FS.mapCtx = FS.mapCv.getContext('2d'); FS.mapImg = FS.mapCtx.createImageData(r.w, r.h); }
+    const d = FS.mapImg.data; for (let i = 0; i < r.mask.length; i++){ const o = i * 4; d[o] = 248; d[o + 1] = 60; d[o + 2] = 60; d[o + 3] = r.mask[i] ? 0 : 90; }
+    FS.mapCtx.putImageData(FS.mapImg, 0, 0); octx.imageSmoothingEnabled = false; octx.drawImage(FS.mapCv, 0, 0, vw, vh);
+  }
+  const sx = vw / r.w, sy = vh / r.h; octx.save(); octx.lineWidth = lw; octx.strokeStyle = 'rgba(250,204,21,.85)'; octx.beginPath();
+  for (let x = 0; x < r.w; x++){ const X = (x + 0.5) * sx, Y = r.rows[x] * sy; x ? octx.lineTo(X, Y) : octx.moveTo(X, Y); } octx.stroke();
+  const lanes = [['L', g.left, 0.17], ['A', g.ahead, 0.5], ['R', g.right, 0.83]];
+  for (const [n, z, cx] of lanes){ const col = z < 1.2 ? '#f87171' : z < 2.4 ? '#fbbf24' : '#22d3ee', t = n + ' ' + (z >= 8 ? '8+' : z.toFixed(1)) + ' m', tw = octx.measureText(t).width + 10;
+    octx.fillStyle = col; octx.fillRect(cx * vw - tw / 2, vh - fs - 10, tw, fs + 6); octx.fillStyle = '#03141b'; octx.fillText(t, cx * vw - tw / 2 + 5, vh - fs - 7); }
+  octx.restore();
+}
+function fsSay(text, t){ FS.lastSayT = t; A.lastSay = Math.max(A.lastSay || 0, t - 1200); $('announce').textContent = text; if (S.speak) say(text); }
+function guidanceVoice(t){
+  const g = FS.out; if (!g || !S.speak || A.paused || !A.running) return;
+  if (t - (A.lastSay || 0) < 2500 && FS.lastSayT !== A.lastSay) return;                        // a named-object warning was just spoken: let it finish
+  const key = g.level + '|' + g.advice, changed = key !== FS.lastKey;
+  if (g.level === 'stop' || g.level === 'caution'){
+    if ((changed && t - FS.lastSayT > 1500) || t - FS.lastSayT > 4000){ FS.lastKey = key; fsSay(g.text, t); }
+  } else if (g.level === 'unsure'){
+    if (changed || t - FS.lastSayT > 6000){ FS.lastKey = key; fsSay(g.text, t); }
+  } else {
+    if (changed && t - FS.lastSayT > 1200){ FS.lastKey = key; FS.lastClearT = t; fsSay(g.text, t); }
+    else if (S.clearEvery > 0 && t - Math.max(FS.lastSayT, FS.lastClearT) > S.clearEvery * 1000){ FS.lastClearT = t; fsSay(g.text, t); }
+  }
+  if (t - FS.lastRemind > 45000){ FS.lastRemind = t; if (t - FS.lastSayT > 2500) fsSay('I cannot see steps or drops. Keep using your cane.', t); }
 }
 
 /* ================= benchmark and export ================= */
@@ -538,5 +665,130 @@ $('btnWelcome').addEventListener('click', () => { store.set('marg-onboarded', tr
 restoreSettings(); readSettings(); showNote(); paintQuality(); renderMembers();
 $('owlVocab').value = STREET_VOCAB.join('\n');
 loadInstalled();
-window.__lab = {Core:MargCore, pipe:() => pipe, Q, S, A, addMember, addRunnerMember, fuseMembers, norm, loadInstalled, autoStartModels};
+
+/* ================= family link, live location and walking navigation ================= */
+const FAM = {db:'', code:'', cloud:null, watch:null, pos:null, lastPush:0, route:null, nav:null, dest:null, wake:null, poll:null, q:[], lastDestId:'', lastSayId:'', lastCancelT:0, sosAckT:0, sosT:0, rerouteT:0, bat:null, failN:0, sosRetry:null};
+function famSave(){ store.set('marg-fam', {db:FAM.db, code:FAM.code, lastDestId:FAM.lastDestId, lastSayId:FAM.lastSayId, lastCancelT:FAM.lastCancelT, sosAckT:FAM.sosAckT}); }
+function famStatus(t){ const e = $('famStatus'); if (e) e.textContent = t || ''; }
+function famLoad(){
+  const o = store.get('marg-fam', {}) || {}; FAM.db = o.db || (window.MARG_CLOUD && window.MARG_CLOUD.dbUrl) || ''; FAM.code = o.code || ''; FAM.lastDestId = o.lastDestId || ''; FAM.lastSayId = o.lastSayId || ''; FAM.lastCancelT = o.lastCancelT || 0; FAM.sosAckT = o.sosAckT || 0;
+  $('cloudDb').value = FAM.db; famRefresh();
+}
+function famBase(){ return location.origin + location.pathname.replace(/[^/]*$/, '') + 'family.html'; }
+function famRefresh(){
+  FAM.cloud = (Share.okDb(FAM.db) && FAM.code) ? new Share.Cloud(FAM.db, FAM.code) : null;
+  $('famLink').value = FAM.cloud ? Share.makeLink(famBase(), FAM.db, FAM.code) : '';
+}
+function famMake(fresh){
+  const db = Share.cleanDb($('cloudDb').value); if (!Share.okDb(db)){ famStatus('The database address must look like https://something-default-rtdb.firebaseio.com. See FAMILY_SETUP.md.'); return false; }
+  const changed = db !== FAM.db; FAM.db = db; if (!FAM.code || fresh || changed){ if (FAM.cloud) FAM.cloud.del('').catch(() => {}); FAM.code = Share.newCode(); }
+  famSave(); famRefresh(); famStatus('Family link ready. Send it to your family (Copy link or Share link).'); return true;
+}
+$('btnMakeLink').onclick = () => famMake(false);
+$('btnNewCode').onclick = () => { if (famMake(true)) famStatus('New secret link created. Old links no longer work. Send the new one to your family.'); };
+$('btnCopyLink').onclick = async () => { const v = $('famLink').value; if (!v){ famStatus('Create the family link first.'); return; } try { await navigator.clipboard.writeText(v); famStatus('Link copied.'); } catch (e) { $('famLink').select(); famStatus('Select the link and copy it.'); } };
+$('btnShareLink').onclick = async () => { const v = $('famLink').value; if (!v){ famStatus('Create the family link first.'); return; } try { if (navigator.share) await navigator.share({title:'Marg family link', text:'Open this to see where I am and to send me a destination.', url:v}); else { await navigator.clipboard.writeText(v); famStatus('Link copied.'); } } catch (e) {} };
+
+/* spoken navigation: never talks over an obstacle warning */
+function navSay(text){ FAM.q.push({text, t:performance.now()}); }
+setInterval(() => {
+  if (!FAM.q.length || !S.speak) { if (!S.speak) FAM.q.length = 0; return; }
+  const now = performance.now(); FAM.q = FAM.q.filter(m => now - m.t < 12000); if (!FAM.q.length) return;
+  const danger = FS.out && (FS.out.level === 'stop' || FS.out.level === 'caution'); if (danger || now - (A.lastSay || 0) < 2500 || speechSynthesis.speaking) return;
+  const m = FAM.q.shift(); A.lastSay = now; $('announce').textContent = m.text; say(m.text);
+}, 600);
+
+async function wakeOn(){ try { if (navigator.wakeLock && !FAM.wake){ FAM.wake = await navigator.wakeLock.request('screen'); FAM.wake.addEventListener('release', () => { FAM.wake = null; }); } } catch (e) {} }
+try { navigator.getBattery && navigator.getBattery().then(b => { FAM.bat = b; }); } catch (e) {}
+function needWatch(){ return S.shareLoc || FAM.nav; }
+function ensureWatch(){
+  if (!needWatch()){ if (FAM.watch != null){ navigator.geolocation.clearWatch(FAM.watch); FAM.watch = null; } return; }
+  if (FAM.watch != null || !('geolocation' in navigator)) return;
+  wakeOn();
+  FAM.watch = navigator.geolocation.watchPosition(onPos, e => { famStatus(e.code === 1 ? 'Location permission was refused. Allow location for this site in the browser.' : 'Cannot get a GPS fix yet. Go outside or near a window.'); if (FAM.nav) navSay('I cannot get your location.'); }, {enableHighAccuracy:true, maximumAge:1000, timeout:25000});
+}
+function onPos(p){
+  const c = p.coords; FAM.pos = {lat:c.latitude, lng:c.longitude, acc:c.accuracy, heading:c.heading, speed:c.speed, t:Date.now()};
+  if (FAM.nav){ const u = FAM.nav.update(FAM.pos, Date.now()); for (const m of u.say) navSay(m); FAM.navInfo = u; navUI();
+    if (u.state === 'arrived') stopNav(true); else if (u.state === 'off' && performance.now() - FAM.rerouteT > 15000){ FAM.rerouteT = performance.now(); startNav(FAM.dest, true); } }
+  if (S.shareLoc) pushLoc(false);
+}
+async function pushLoc(force){
+  if (!FAM.cloud || !FAM.pos) return; const now = Date.now(), moving = (FAM.pos.speed || 0) > 0.5; if (!force && now - FAM.lastPush < (moving ? 5000 : 15000)) return; FAM.lastPush = now;
+  const g = FS.out, nv = FAM.nav ? {active:true, name:FAM.dest && FAM.dest.name || '', remaining:FAM.navInfo && FAM.navInfo.remaining != null ? Math.round(FAM.navInfo.remaining) : null} : {active:false};
+  const o = {lat:FAM.pos.lat, lng:FAM.pos.lng, acc:Math.round(FAM.pos.acc || 0), spd:FAM.pos.speed != null ? +FAM.pos.speed.toFixed(1) : null, hdg:FAM.pos.heading != null && !isNaN(FAM.pos.heading) ? Math.round(FAM.pos.heading) : null, t:now, bat:FAM.bat ? +FAM.bat.level.toFixed(2) : null, chg:FAM.bat ? !!FAM.bat.charging : null, guiding:!!A.running, msg:g ? g.short : '', level:g ? g.level : '', nav:nv};
+  try { await FAM.cloud.put('loc', o); FAM.failN = 0; famStatus('Sharing location. Last sent ' + new Date().toLocaleTimeString() + '.'); } catch (e) { if (++FAM.failN >= 3) famStatus('Cannot reach the cloud. Check the database address and internet.'); }
+}
+async function famPoll(){
+  if (!FAM.cloud || !S.shareLoc) return;
+  try {
+    const d = await FAM.cloud.get('') || {};
+    if (d.say && d.say.id && d.say.id !== FAM.lastSayId && Date.now() - d.say.t < 120000){ FAM.lastSayId = d.say.id; famSave(); navSay('Message from your family: ' + String(d.say.text).slice(0, 140)); }
+    if (d.cancel && d.cancel.t > FAM.lastCancelT){ FAM.lastCancelT = d.cancel.t; famSave(); if (FAM.nav){ stopNav(false); navSay('Your family cancelled the navigation.'); } }
+    if (d.dest && d.dest.id && d.dest.id !== FAM.lastDestId && typeof d.dest.lat === 'number' && typeof d.dest.lng === 'number'){ FAM.lastDestId = d.dest.id; famSave(); navSay('Your family sent a destination: ' + String(d.dest.name || 'a place').slice(0, 80) + '. Starting navigation.'); startNav({name:String(d.dest.name || 'Destination'), lat:d.dest.lat, lng:d.dest.lng}, false); }
+    if (d.sosAck && d.sosAck.t > FAM.sosAckT && d.sosAck.t > FAM.sosT){ FAM.sosAckT = d.sosAck.t; famSave(); clearInterval(FAM.sosRetry); navSay('Your family has seen your S O S.'); }
+  } catch (e) {}
+}
+setInterval(famPoll, 5000);
+$('shareLoc').addEventListener('change', async () => {
+  S.shareLoc = $('shareLoc').checked; store.set('marg-settings', S);
+  if (S.shareLoc){ if (!FAM.cloud && !famMake(false)){ $('shareLoc').checked = false; S.shareLoc = false; return; } famStatus('Getting your location…'); ensureWatch(); navSay('Sharing your location with your family.'); }
+  else { ensureWatch(); if (FAM.cloud) FAM.cloud.del('loc').catch(() => {}); famStatus('Location sharing is off.'); }
+});
+
+/* navigation */
+function navUI(){
+  const u = FAM.navInfo, el = $('navStatus'); if (!FAM.nav){ el.textContent = ''; return; }
+  el.textContent = 'Going to ' + (FAM.dest ? FAM.dest.name : '') + (u && u.remaining != null ? ' · ' + Nav.roundDist(u.remaining) + ' left' : '') + (u && u.next ? ' · next: ' + u.next : '');
+}
+async function startNav(dest, isReroute){
+  if (!dest) return; FAM.dest = dest;
+  const pos = FAM.pos || await new Promise(res => navigator.geolocation.getCurrentPosition(p => res({lat:p.coords.latitude, lng:p.coords.longitude, acc:p.coords.accuracy}), () => res(null), {enableHighAccuracy:true, timeout:20000}));
+  if (!pos){ navSay('I cannot find your location, so I cannot start navigation.'); return; }
+  try {
+    const rt = await Nav.fetchRoute(pos, dest); if (!rt){ navSay('I could not find a walking route.'); return; }
+    FAM.route = rt; FAM.nav = new Nav.Navigator(rt, dest); FAM.navInfo = null; ensureWatch(); wakeOn();
+    if (isReroute) navSay('New route found. ' + Nav.roundDist(rt.dist) + ' to go.'); navUI();
+  } catch (e) { navSay(isReroute ? 'I could not find a new route. Keep going carefully.' : 'Navigation failed: ' + (e.message || 'no connection') + '.'); }
+}
+function stopNav(arrived){ FAM.nav = null; FAM.route = null; FAM.navInfo = null; if (!arrived) FAM.dest = null; navUI(); ensureWatch(); if (S.shareLoc) pushLoc(true); }
+$('btnStopNav').onclick = () => { if (FAM.nav){ stopNav(false); navSay('Navigation stopped.'); } else famStatus('No navigation is running.'); };
+async function goTo(q){
+  q = (q || '').trim(); if (!q){ navSay('Say or type where you want to go.'); return; }
+  const box = $('destRes'); box.textContent = ''; navSay('Searching for ' + q + '.');
+  let near = FAM.pos; if (!near) near = await new Promise(res => navigator.geolocation.getCurrentPosition(p => res({lat:p.coords.latitude, lng:p.coords.longitude}), () => res(null), {timeout:8000}));
+  try {
+    const r = await Nav.geocode(q, near); if (!r.length){ navSay('I could not find that place. Try adding the city name.'); return; }
+    for (const p of r){ const b = document.createElement('button'); b.type = 'button'; b.className = 'rchip'; b.textContent = p.name; b.onclick = () => { navSay('Going to ' + p.name + '.'); startNav(p, false); }; box.appendChild(b); }
+    navSay('Going to ' + r[0].name + '. Press Stop navigation to cancel.'); startNav(r[0], false);
+  } catch (e) { navSay('Place search failed. Check the internet.'); }
+}
+$('btnGo').onclick = () => goTo($('destQ').value);
+$('btnMic').onclick = () => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR){ navSay('Speaking a destination is not supported in this browser. Please type it.'); return; }
+  const r = new SR(); r.lang = 'en-IN'; r.interimResults = false; r.maxAlternatives = 1; navSay('Say your destination after the beep.');
+  r.onresult = e => { const t = e.results[0][0].transcript; $('destQ').value = t; goTo(t); }; r.onerror = () => navSay('I did not hear a destination.');
+  setTimeout(() => { try { r.start(); } catch (e) {} }, 1800);
+};
+
+/* SOS: press and hold for 1.2 s so a pocket press cannot send it */
+(function(){
+  const b = $('btnSOS'); let timer = null;
+  const fire = async () => {
+    if (!FAM.cloud){ say('S O S is not set up. Create a family link in Settings first.'); return; }
+    try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (e) {}
+    const send = async () => { const p = FAM.pos; await FAM.cloud.put('sos', {t:FAM.sosT, lat:p ? p.lat : null, lng:p ? p.lng : null, acc:p ? Math.round(p.acc || 0) : null}); };
+    FAM.sosT = Date.now(); say('S O S is being sent to your family.');
+    try { await send(); say('S O S sent.'); } catch (e) { say('S O S could not be sent. Retrying.'); }
+    clearInterval(FAM.sosRetry); let n = 0; FAM.sosRetry = setInterval(async () => { if (++n > 12 || FAM.sosAckT >= FAM.sosT){ clearInterval(FAM.sosRetry); return; } try { await send(); } catch (e) {} }, 5000);   // re-sent every 5 s with the newest position until family acknowledges
+    if (S.shareLoc) pushLoc(true); else { S.shareLoc = true; $('shareLoc').checked = true; ensureWatch(); }
+  };
+  const down = e => { e.preventDefault(); b.classList.add('hold'); clearTimeout(timer); timer = setTimeout(() => { b.classList.remove('hold'); fire(); }, 1200); };
+  const up = () => { b.classList.remove('hold'); clearTimeout(timer); };
+  b.addEventListener('pointerdown', down); b.addEventListener('pointerup', up); b.addEventListener('pointerleave', up); b.addEventListener('pointercancel', up);
+  b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); fire(); } });
+})();
+famLoad(); if (S.shareLoc) { $('shareLoc').checked = true; }
+
+window.__lab = {FAM, navSay, famPoll, goTo, startNav, Core:MargCore, FS, DP, depthStep, pipe:() => pipe, Q, S, A, addMember, addRunnerMember, fuseMembers, norm, loadInstalled, autoStartModels};
 })();

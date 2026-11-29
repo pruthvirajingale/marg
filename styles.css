@@ -135,3 +135,5 @@ input[type=range]{width:100%;accent-color:var(--accent);height:32px}
 
 @media (min-width:700px){.app{max-width:640px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.sosbtn{border-color:var(--bad);color:var(--bad);min-height:56px;font-weight:700;touch-action:none;user-select:none}
+.sosbtn.hold{background:#3a0d12}
